@@ -14,7 +14,7 @@ TARGET_SPEED = 200.0         # m/s (for case B initial guess)
 
 # Guidance (can vary)
 NAVIGATION_CONST = 3.0       # N (you will test 3,4,5)
-INTERCEPT_RADIUS = 5.0       # meters (stop criteria)
+INTERCEPT_RADIUS = 1.0       # meters (stop criteria)
 
 # Visuals (colors)
 BG_COLOR = (18, 18, 18)

@@ -9,6 +9,7 @@ pygame.init()
 screen = pygame.display.set_mode((WIDTH, HEIGHT))
 clock = pygame.time.Clock()
 font = pygame.font.SysFont("Consolas", 16)
+last_miss_distance = None 
 
 # helper: world -> screen conversion
 # origin: left-bottom corner margin
@@ -54,9 +55,12 @@ log_writer = None
 log_file = None
 running_sim = False
 auto_run_mode = False   # set True if you want automatic runs over N list
+auto_run_index = 0
 
 def init_run(case_key, N_val):
     global missile, target, time_elapsed, log_file, log_writer, running_sim
+    global last_miss_distance
+    last_miss_distance = None 
     params = CASE_PARAMS[case_key]
     # init positions and velocities (world units)
     tpos = params['target_pos']
@@ -126,32 +130,85 @@ while True:
     else:
         # target maneuver: for Case B we use constant velocity (no change)
         # compute guidance using world units
-        a_n, lambda_dot, Vc, rng = compute_guidance(missile, target, NAVIGATION_CONST)
+                # compute guidance using world units (uses positions at start of step)
+        a_n, lambda_dot, Vc, rng_before = compute_guidance(missile, target, NAVIGATION_CONST)
 
-        # apply to missile and update
+        # store previous world positions (for closest-approach math)
+        m_pos_prev = missile.pos
+        t_pos_prev = target.pos
+
+        # apply accel and update to end-of-step
         missile.apply_normal_accel(a_n, dt)
         missile.update(dt)
         target.update(dt)  # constant velocity for these cases
 
-        # logging
-        log_writer.writerow([time_elapsed, rng, lambda_dot, Vc, a_n])
+        # new positions after step
+        m_pos_new = missile.pos
+        t_pos_new = target.pos
 
-        # check intercept or timeout
-        if rng <= INTERCEPT_RADIUS or time_elapsed >= 200.0:
-            print(f"Case {current_case} N={current_N} finished: rng={rng:.3f} m, t={time_elapsed:.3f} s")
-            log_file.close()
+        # relative vector at start and end of step (target - missile)
+        r_old_x = t_pos_prev[0] - m_pos_prev[0]
+        r_old_y = t_pos_prev[1] - m_pos_prev[1]
+        r_new_x = t_pos_new[0] - m_pos_new[0]
+        r_new_y = t_pos_new[1] - m_pos_new[1]
+
+        dr_x = r_new_x - r_old_x
+        dr_y = r_new_y - r_old_y
+
+        # find s in [0,1] that minimizes |r_old + s*dr|
+        denom = dr_x*dr_x + dr_y*dr_y
+        if denom > 1e-12:
+            s = - (r_old_x*dr_x + r_old_y*dr_y) / denom
+            s_clamp = max(0.0, min(1.0, s))
+        else:
+            s_clamp = 1.0   # no motion or too small: check endpoint
+
+        # closest relative vector and miss distance
+        r_closest_x = r_old_x + s_clamp*dr_x
+        r_closest_y = r_old_y + s_clamp*dr_y
+        miss_dist = math.hypot(r_closest_x, r_closest_y)
+
+        # Logging: log end-of-step state (time = time_elapsed + dt)
+        try:
+            log_writer.writerow([time_elapsed + dt, math.hypot(r_new_x, r_new_y), lambda_dot, Vc, a_n])
+        except Exception:
+            pass
+
+        # Check intercept using closest approach during this dt
+        if miss_dist <= INTERCEPT_RADIUS:
+            # intercept occurred at fractional time s_clamp*dt
+            t_of_impact = time_elapsed + s_clamp*dt
+
+            last_miss_distance = miss_dist
+            status = "INTERCEPT"
+
+            # print with impact time and miss distance (usually ~0)
+            print(f"Case {current_case} N={current_N} finished: {status}, miss_distance = {miss_dist:.3f} m, time = {t_of_impact:.3f} s")
+
+            # optionally append a final log row with impact time and miss distance
+            try:
+                log_writer.writerow([t_of_impact, miss_dist, lambda_dot, Vc, a_n])
+                log_file.close()
+            except Exception:
+                pass
+
             running_sim = False
+
+            # handle auto-run advance
             if auto_run_mode:
-                # advance and start next N (if any)
                 auto_run_index += 1
                 if auto_run_index < len(N_OPTIONS):
                     current_N = N_OPTIONS[auto_run_index]
                     init_run(current_case, current_N)
                 else:
                     auto_run_mode = False
-            # else wait for manual restart
 
-        time_elapsed += dt
+            # update time_elapsed to the impact time for consistency
+            time_elapsed = t_of_impact
+        else:
+            # no intercept this step — continue normally
+            time_elapsed += dt
+
 
     # --- DRAW ---
     screen.fill(BG_COLOR)
@@ -183,14 +240,17 @@ while True:
     a_n_display = 0.0
     lambda_dot_display = 0.0
     Vc_display = 0.0
-    if missile and target:
+    if running_sim and missile and target:
         # recompute for HUD if available (safe)
         a_n_display, lambda_dot_display, Vc_display, rng_display = compute_guidance(missile, target, NAVIGATION_CONST)
+    elif last_miss_distance is not None:
+        rng_display = last_miss_distance
 
     hud_lines = [
         f"Case: {current_case}   N: {current_N}   Auto-run: {'ON' if auto_run_mode else 'OFF'}",
         f"t = {time_elapsed:.2f} s",
         f"range = {rng_display:.2f} m",
+        f"miss_distance = {rng_display:.2f} m",
         f"lambda_dot = {lambda_dot_display:.5f} rad/s",
         f"Vc = {Vc_display:.2f} m/s",
         f"a_n = {a_n_display:.2f} m/s^2",
